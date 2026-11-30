@@ -28,7 +28,6 @@ textarea{width:100%;min-height:80px;padding:10px;border:1px solid var(--bd);bord
 /* ============ CONFIGURATION ============ */
 const SB_URL = 'https://fxdbuerkfjgjntnhvmot.supabase.co';
 const SB_KEY = 'sb_publishable_zNMv5_gXYEQtvMDTepu6nw_IZaJy4nU';
-const LOCK_SECONDS = 5;
 const CONTACT = '[ADD: researcher name, institution and contact email]';
 
 /* ============ SAMPLE QUESTIONS (replace with the real ones) ============ */
@@ -45,7 +44,19 @@ const POST = ['The interface helped me think more carefully before trusting the 
 const hdr = {'apikey':SB_KEY,'Content-Type':'application/json','Prefer':'return=minimal'};
 let Q = JSON.parse(localStorage.getItem('xq')||'[]'), flushing=false;
 const save = ()=>localStorage.setItem('xq',JSON.stringify(Q));
-function enq(table,row){Q.push({table,row});save();}
+/* PREVIEW MODE (for the researcher only): add ?preview=1, ?preview=2 or ?preview=3 to the link.
+   It forces that group and saves NOTHING to the database. */
+const PREVIEW=parseInt(new URLSearchParams(location.search).get('preview')||'0');
+/* TEST MODE (researcher only): ?force=1, ?force=2 or ?force=3 forces that group AND saves the data,
+   under a participant id starting with TEST_ so it can be found and deleted later. */
+const FORCE=parseInt(new URLSearchParams(location.search).get('force')||'0');
+if([1,2,3].includes(PREVIEW)||[1,2,3].includes(FORCE)){
+  const b=document.createElement('div');
+  b.style.cssText='position:fixed;top:0;left:0;right:0;background:#b42318;color:#fff;text-align:center;padding:6px;font:14px system-ui;z-index:9';
+  b.textContent=[1,2,3].includes(PREVIEW)?('PREVIEW MODE – Group '+PREVIEW+' – nothing is saved'):('TEST MODE – Group '+FORCE+' – data IS saved with an id starting TEST_');
+  document.body.appendChild(b);
+}
+function enq(table,row){if(PREVIEW)return;Q.push({table,row});save();}
 async function flush(){
   if(flushing||!Q.length) return; flushing=true;
   for(const it of Q.slice()){
@@ -87,8 +98,12 @@ function start(){
 }
 async function begin(){
   go.disabled=true;
+  if(PREVIEW){PID='PREVIEW';COND=PREVIEW;}
+  else if([1,2,3].includes(FORCE)){PID='TEST_'+Math.random().toString(36).slice(2,8);COND=FORCE;}
+  else{
   if(!PID){PID=new URLSearchParams(location.search).get('pid')||('P'+Math.random().toString(36).slice(2,10));localStorage.setItem('xpid',PID);}
   COND=parseInt(localStorage.getItem('xcond')||'0');
+  }
   if(!COND){
     try{
       const r=await fetch(SB_URL+'/rest/v1/rpc/assign_condition',{method:'POST',headers:{'apikey':SB_KEY,'Content-Type':'application/json'},
@@ -103,7 +118,7 @@ async function begin(){
 function survey(kind,items,lo,hi,next){
   app.innerHTML=`<div class="card"><h2>${kind==='pre'?'Short survey before you begin':'Short survey after the task'}</h2>
   ${items.map((t,i)=>`<p>${esc(t)}</p>${likert('s'+i,lo,hi)}`).join('')}
-  ${kind==='post'?`<p>Which description best matches how the AI answers were shown to you?</p>${['The AI answer appeared immediately','I had to wait a few seconds before seeing the AI answer','I had to choose my own answer and give a reason before seeing the AI answer','I do not remember'].map(o=>`<label class="opt"><input type="radio" name="mc" value="${esc(o)}"> ${esc(o)}</label>`).join('')}`:''}
+  ${kind==='post'?`<p>Which description best matches how the AI answers were shown to you?</p>${['The AI answer appeared immediately','I could choose whether to view the AI answer by clicking a button','I had to choose my own answer and give a reason before seeing the AI answer','I do not remember'].map(o=>`<label class="opt"><input type="radio" name="mc" value="${esc(o)}"> ${esc(o)}</label>`).join('')}`:''}
   <button id="nx">Continue</button></div>`;
   nx.onclick=()=>{
     const d={};for(let i=0;i<items.length;i++){d['item'+(i+1)]=val('s'+i);if(!d['item'+(i+1)])return alert('Please answer all questions.');}
@@ -116,25 +131,47 @@ function instr(){
 }
 function showQ(i){
   if(i>=QS.length){cur=null;return survey('post',POST,'Strongly disagree','Strongly agree',done);}
-  cur=i;const q=QS[i];const rec={t_shown:now(),t_ai_open:null,initial_choice:null,initial_reason:null};
+  cur=i;const q=QS[i];
+  const rec={t_shown:now(),t_ai_open:null,ai_opened:false,answer_at_ai_open:null,initial_choice:null,initial_reason:null,first_choice:null,t_first_choice:null,n_changes:0};
   const opts=n=>q.opts.map(o=>`<label class="opt"><input type="radio" name="${n}" value="${esc(o)}"> ${esc(o)}</label>`).join('');
   app.innerHTML=`<div class="card"><div class="mu">Question ${i+1} of ${QS.length}</div><h2>${esc(q.text)}</h2>
    <div id="s1" ${COND===3?'':'hidden'}><p><b>First, choose your own answer and explain your reasoning:</b></p>${opts('ini')}
      <textarea id="why" placeholder="Your reasoning (at least 10 characters)"></textarea><br><br><button id="lockbtn">Confirm and see the AI’s answer</button></div>
-   <div id="aiarea"></div>
-   <div id="fin" hidden><hr><p><b>Your final answer:</b></p>${opts('fin')}
+   <div id="aitop"></div>
+   <div id="fin" ${COND===2?'':'hidden'}>${COND===2?'':'<hr>'}<p><b>${COND===2?'Your answer (you may change it at any time):':'Your final answer:'}</b></p>${opts('fin')}
+     <div id="aibottom"></div>
      <p>How confident are you in this answer?</p>${likert('conf','Not at all confident','Extremely confident')}
      <p>How mentally demanding was this question?</p>${likert('eff','Not at all demanding','Extremely demanding')}
+     <p class="mu" id="ratenote"></p>
      <button id="sub">${i+1<QS.length?'Next question':'Finish'}</button></div></div>`;
   ev('q_shown');
-  const reveal=()=>{rec.t_ai_open=now();ev('ai_open');
-    document.getElementById('aiarea').innerHTML=`<div class="ai"><div class="mu">AI assistant</div><p><b>Answer: ${esc(q.ai)}</b></p><p>${esc(q.aiWhy)}</p></div>`;
-    document.getElementById('fin').hidden=false;};
+  /* log every time the participant selects or changes an answer */
+  document.querySelectorAll('input[name="fin"]').forEach(r=>r.addEventListener('change',()=>{
+    const t=now();
+    if(rec.first_choice===null){rec.first_choice=r.value;rec.t_first_choice=t;}else rec.n_changes++;
+    ev('choice_select',{value:r.value,ai_open:rec.ai_opened,n:rec.n_changes});
+  }));
+  const reveal=()=>{
+    if(rec.ai_opened)return;
+    rec.ai_opened=true;rec.t_ai_open=now();
+    rec.answer_at_ai_open=COND===3?rec.initial_choice:val('fin');
+    ev('ai_open',{answer_at_open:rec.answer_at_ai_open});
+    const box=`<div class="ai"><div class="mu">AI assistant</div><p><b>Answer: ${esc(q.ai)}</b></p><p>${esc(q.aiWhy)}</p></div>`;
+    if(COND===2){
+      document.getElementById('aibottom').innerHTML=box;
+      if(val('conf')||val('eff')){
+        document.querySelectorAll('input[name="conf"],input[name="eff"]').forEach(x=>x.checked=false);
+        document.getElementById('ratenote').textContent='You viewed the AI suggestion after rating, so please rate again for your final answer.';
+        ev('ratings_reset');
+      }
+    }else{
+      document.getElementById('aitop').innerHTML=box;
+      document.getElementById('fin').hidden=false;
+    }
+  };
   if(COND===1) reveal();
   if(COND===2){
-    let n=LOCK_SECONDS;const a=document.getElementById('aiarea');
-    a.innerHTML=`<div class="lock"><p><b>Please take a few seconds to think about the question yourself before viewing the AI’s answer.</b></p><p class="mu">The AI can make mistakes. The answer unlocks in <span id="cd">${n}</span> seconds.</p><button id="openai" disabled>Show the AI’s answer</button></div>`;
-    const tm=setInterval(()=>{n--;document.getElementById('cd').textContent=Math.max(n,0);if(n<=0){clearInterval(tm);ev('ai_unlock');document.getElementById('openai').disabled=false;}},1000);
+    document.getElementById('aibottom').innerHTML=`<div class="lock"><p class="mu">Optional: you may view the AI assistant’s suggestion if you wish.</p><button id="openai">Show AI suggestion</button></div>`;
     document.getElementById('openai').onclick=reveal;
   }
   if(COND===3){
@@ -145,8 +182,14 @@ function showQ(i){
   document.getElementById('sub').onclick=()=>{const f=val('fin'),c=val('conf'),e=val('eff');
     if(!f||!c||!e)return alert('Please choose your final answer and complete both rating scales.');
     ev('final_submit');
+    const order=!rec.ai_opened?'never':(rec.answer_at_ai_open?'answer_first':'ai_first');
     enq('responses',{pid:PID,q_index:i,q_id:q.id,condition:COND,initial_choice:rec.initial_choice,initial_reason:rec.initial_reason,final_choice:f,
-      correct_answer:q.correct,is_correct:f===q.correct,ai_answer:q.ai,ai_correct:q.ai===q.correct,followed_ai:f===q.ai,confidence:+c,effort:+e,t_shown:rec.t_shown,t_ai_open:rec.t_ai_open,t_submit:now()});
+      correct_answer:q.correct,is_correct:f===q.correct,ai_answer:q.ai,ai_correct:q.ai===q.correct,
+      followed_ai:rec.ai_opened?f===q.ai:null,
+      ai_opened:rec.ai_opened,ai_order:order,answer_at_ai_open:rec.answer_at_ai_open,
+      changed_after_ai:rec.answer_at_ai_open?f!==rec.answer_at_ai_open:null,
+      first_choice:rec.first_choice,t_first_choice:rec.t_first_choice,n_choice_changes:rec.n_changes,
+      confidence:+c,effort:+e,t_shown:rec.t_shown,t_ai_open:rec.t_ai_open,t_submit:now()});
     flush();showQ(i+1);};
 }
 function done(){
